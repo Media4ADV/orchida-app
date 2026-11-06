@@ -1,0 +1,53 @@
+plugins {
+    id 'com.android.application'
+}
+
+def vcode = (System.getenv('VERSION_CODE') ?: '1') as int
+def ksFile = file('orchida.jks')
+def ksPass = System.getenv('KEYSTORE_PASSWORD')
+def canSign = ksFile.exists() && ksPass
+
+android {
+    namespace 'com.orchida.nursery'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.orchida.nursery'
+        minSdk 24
+        targetSdk 34
+        versionCode vcode
+        versionName "1.0.${vcode}"
+    }
+
+    signingConfigs {
+        if (canSign) {
+            release {
+                storeFile ksFile
+                storePassword ksPass
+                keyAlias 'orchida'
+                keyPassword ksPass
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig canSign ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    buildFeatures { buildConfig true }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+
+dependencies {
+    implementation 'androidx.core:core:1.13.1'
+    implementation 'androidx.webkit:webkit:1.11.0'
+}

@@ -1,0 +1,65 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Restore signing key from secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > app/orchida.jks
+            echo "Signing with the Orchida key"
+          else
+            echo "::warning::KEYSTORE_B64 secret is not set. Building with a temporary debug key; installing a later build over this one will fail."
+          fi
+
+      - name: Copy web app into Android assets
+        run: python3 tools/build_www.py web
+
+      - name: Build APK
+        run: gradle assembleRelease --no-daemon
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/release/app-release.apk orchida-v${{ github.run_number }}.apk
+
+      - name: Remove signing key from runner
+        if: always()
+        run: rm -f app/orchida.jks
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orchida-apk
+          path: orchida-v*.apk
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: الأوركيدا - إصدار ${{ github.run_number }}
+          body: نزّلي ملف orchida-v${{ github.run_number }}.apk على الموبايل وسطّبيه.
+          files: orchida-v*.apk
