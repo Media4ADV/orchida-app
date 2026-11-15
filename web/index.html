@@ -324,7 +324,8 @@ const money = n => `<span class="num">${Math.round(Number(n)||0).toLocaleString(
 const moneyTxt = n => `${Math.round(Number(n)||0).toLocaleString('en-US')} جنيه`;
 const SEC = {ar:'القسم العربي', en:'قسم اللغات'};
 const SECS = {ar:'عربي', en:'لغات'};
-const ROLE = {manager:'المديرة', ar:'موظفة العربي', en:'موظفة اللغات'};
+const ROLE = {manager:'المديرة', ar:'موظفة العربي', en:'موظفة اللغات', both:'موظفة القسمين'};
+const secLabel = r => r==='both' ? 'عربي ولغات' : (SEC[r]||'');
 const ATT = {p:'حاضر', a:'غائب', l:'متأخر'};
 const JOBS = ['مُدرّسة','مساعدة مُدرّسة','دادة','إدارية','سائق باص','مشرفة باص','عامل نظافة','أمن','أخرى'];
 const PLAN = {monthly:'شهري', yearly:'سنوي'};
@@ -364,7 +365,8 @@ const S = { db:null, user:null, assets:null, downloads:null, canWrite:true, role
   ready:{students:false,payments:false,charges:false,expenses:false,parties:false,attendance:false,staff:false,salaries:false,names:false,log:false,visits:false,settings:false}, failed:false, timedOut:false };
 const settings = () => { const s = S.settings || {}; return {...DEF, ...s, fees:{ ar:{...DEF.fees.ar, ...(s.fees?.ar||{})}, en:{...DEF.fees.en, ...(s.fees?.en||{})} }, pins: s.pins || S.defaultPins}; };
 const isMgr = () => S.role === 'manager';
-const allowedSec = sec => isMgr() || S.role === sec;
+const seeAll = () => isMgr() || S.role === 'both';
+const allowedSec = sec => seeAll() || S.role === sec;
 
 /* ---------- finance ---------- */
 function monthsElapsed(st){
@@ -421,7 +423,7 @@ function subscribe(){
   col('staff', snap=>{ S.staff=snap.docs.map(d=>({id:d.id, ...d.data()})); });
   col('visits', snap=>{ S.visits=snap.docs.map(d=>({id:d.id, ...d.data()})); });
   col('salaries', snap=>{ S.salaries=snap.docs.map(d=>({id:d.id, ...d.data()})); });
-  let namesSeen=0; ['ar','en'].forEach(sec=>S.db.doc('meta/name-'+sec).onSnapshot(snap=>{ S.names[sec] = snap.exists? snap.data() : null; if(!snap.metadata.fromCache && !S.names['_'+sec]){ S.names['_'+sec]=1; namesSeen++; if(namesSeen>=2) S.ready.names=true; } done(); render(); }, ()=>{ namesSeen++; if(namesSeen>=2) S.ready.names=true; render(); }));
+  let namesSeen=0; ['ar','en','both'].forEach(sec=>S.db.doc('meta/name-'+sec).onSnapshot(snap=>{ S.names[sec] = snap.exists? snap.data() : null; if(!snap.metadata.fromCache && !S.names['_'+sec]){ S.names['_'+sec]=1; namesSeen++; if(namesSeen>=3) S.ready.names=true; } done(); render(); }, ()=>{ namesSeen++; if(namesSeen>=3) S.ready.names=true; render(); }));
   S.db.collection('log').orderBy('at','desc').limit(300).onSnapshot(snap=>{ S.log=snap.docs.map(d=>({id:d.id, ...d.data()})); if(!snap.metadata.fromCache) S.ready.log=true; done(); render(); }, ()=>{ S.ready.log=true; render(); });
   S.db.doc('meta/settings').onSnapshot(snap=>{ S.settings = snap.exists ? snap.data() : null; if(!snap.metadata.fromCache) S.ready.settings=true; done(); checkSession(); render(); }, ()=>{ S.ready.settings=true; render(); });
 }
@@ -434,7 +436,7 @@ async function checkSession(){
 }
 const pinKey = r => r;
 const pinLens = () => (S.settings && S.settings.pinLens) || [4];
-const staffName = r => (S.names[r] && S.names[r].name) || '';
+const staffName = r => (S.names[r] && S.names[r].name) || (r==='both' ? 'مس نهله' : '');
 const myName = () => S.role==='manager' ? 'المديرة' : staffName(S.role);
 const who = () => ({by:S.role, byName:myName()});
 const byLabel = x => !x ? '' : x.by==='manager' ? 'المديرة' : (x.byName || staffName(x.by) || ROLE[x.by] || '');
@@ -453,7 +455,7 @@ function trackVisit(kind, role){
 async function logAct(type, text, extra={}, id){ if(!S.db) return; try{ await S.db.doc('log/'+(id||uid())).set({at:new Date().toISOString(), ...who(), type, text, ...extra}); }catch(e){} }
 async function tryPin(pin){
   const h=await sha(pin); const pins=settings().pins;
-  const role=['manager','ar','en'].find(k=>pins[k]===h);
+  const role=['manager','ar','en','both'].find(k=>pins[k] && pins[k]===h);
   if(role){ S.role=role; store.set('orchida_session',{role,h}); trackVisit('login', role); go('home'); return true; }
   return false;
 }
@@ -471,7 +473,8 @@ function bar(title, sub='', backTo='home', extra=''){ return `<header class="bar
 function vLogin(){
   return `<section class="pin-wrap"><img src="logo.webp" alt="حضانة الأوركيدا"><h2 style="font-size:22px">ادخل الرقم السري</h2><div class="dots" id="dots">${'<i></i>'.repeat(4)}</div>
   <p class="muted small" id="pinmsg">المديرة وكل موظفة ليهم رقم سري خاص</p>
-  <div class="pad">${[1,2,3,4,5,6,7,8,9].map(n=>`<button data-pin="${n}">${n}</button>`).join('')}<button class="fn" data-pin="c">مسح</button><button data-pin="0">0</button><button class="fn" data-pin="b">⌫</button></div></section>`;
+  <div class="pad">${[1,2,3,4,5,6,7,8,9].map(n=>`<button data-pin="${n}">${n}</button>`).join('')}<button class="fn" data-pin="c">مسح</button><button data-pin="0">0</button><button class="fn" data-pin="b">⌫</button></div>
+  ${S.local? `<label class="lnk" for="impfile" style="margin-top:14px">استيراد ملف من المديرة</label><input id="impfile" type="file" accept=".json,application/json,*/*" hidden>`:''}</section>`;
 }
 let pinBuf='';
 async function pinPress(k){
@@ -488,13 +491,13 @@ function vName(){
 }
 
 function vHome(){
-  const set=settings(); const secs = isMgr()? ['ar','en'] : [S.role];
-  const bd = upcomingBdays(isMgr()?null:S.role, 7).length;
-  const pt = upcomingParties(isMgr()?null:S.role).length;
+  const set=settings(); const secs = seeAll()? ['ar','en'] : [S.role];
+  const bd = upcomingBdays(seeAll()?null:S.role, 7).length;
+  const pt = upcomingParties(seeAll()?null:S.role).length;
   const btn = sec => { const s=sectionSum(sec); return `<button class="sec-btn ${sec} ${secs.length===1?'one':''}" data-go="list-${sec}"><span class="arc"></span><span class="big">${SECS[sec]}</span><span class="meta"><span class="num">${s.n}</span> طالب · متبقي ${money(s.r)}</span></button>`; };
   return `<header class="bar"><div class="grow"></div><button class="ib" data-act="logout" aria-label="تسجيل خروج">${I('out')}</button></header>
   <img class="home-logo" src="logo.webp" alt="حضانة الأوركيدا">
-  <p class="hello">${esc(set.nurseryName)} · ${S.role==='manager'?'المديرة':esc(staffName(S.role)||ROLE[S.role])+' · '+SEC[S.role]}</p>
+  <p class="hello">${esc(set.nurseryName)} · ${S.role==='manager'?'المديرة':esc(staffName(S.role)||ROLE[S.role])+' · '+secLabel(S.role)}</p>
   ${S.db? '' : `<div class="note" style="margin-bottom:12px">التطبيق مش متصل بقاعدة البيانات. افتحه من الرابط بتاعه وانت مسجل دخول في Claude.</div>`}
   ${S.local && !S.students.size? syncCard() : ''}
   ${loading()? `<p class="muted small" style="text-align:center">بنحمّل البيانات...</p>`:''}
@@ -503,7 +506,7 @@ function vHome(){
   <div class="tiles">
     <div class="tile-wrap"><button class="tile" style="width:100%" data-go="expenses">${I('wallet')}مصروفات الحضانة</button></div>
     <div class="tile-wrap"><button class="tile" style="width:100%" data-go="events">${I('party')}حفلات وأعياد ميلاد</button>${bd+pt? `<span class="dotbadge num">${bd+pt}</span>`:''}</div>
-    <div class="tile-wrap"><button class="tile" style="width:100%" data-go="attend-${isMgr()?'ar':S.role}">${I('check')}الحضور والغياب</button>${attUnrecorded()? `<span class="dotbadge" style="background:var(--warn)">لسه</span>`:''}</div>
+    <div class="tile-wrap"><button class="tile" style="width:100%" data-go="attend-${seeAll()?'ar':S.role}">${I('check')}الحضور والغياب</button>${attUnrecorded()? `<span class="dotbadge" style="background:var(--warn)">لسه</span>`:''}</div>
     ${isMgr()? `<div class="tile-wrap"><button class="tile" style="width:100%" data-go="admin">${I('gear')}الإعدادات ولوحة التحكم</button></div>` : `<div class="tile-wrap"><button class="tile" style="width:100%" data-act="logout">${I('out')}تسجيل خروج</button></div>`}
   </div>
   ${S.local && S.students.size && !isMgr()? syncCard() : ''}`;
@@ -590,7 +593,7 @@ function vStudent(id){
 }
 
 function vExpenses(){
-  const mySec = isMgr()? null : S.role;
+  const mySec = seeAll()?null:S.role;
   const month = expMonth || ymNow();
   let list=S.expenses.filter(e=>(e.date||'').startsWith(month) && (isMgr() || !e.private) && (!mySec || e.section===mySec || e.section==='all')).sort((a,b)=>(b.date||'').localeCompare(a.date||''));
   const total=list.reduce((a,e)=>a+(Number(e.amount)||0),0);
@@ -610,7 +613,7 @@ let expMonth='';
 
 let evTab='bday';
 function vEvents(){
-  const sec=isMgr()?null:S.role; const bds=upcomingBdays(sec,30); const set=settings();
+  const sec=seeAll()?null:S.role; const bds=upcomingBdays(sec,30); const set=settings();
   const parties=S.parties.filter(p=>!sec || !p.sections || p.sections.includes(sec)).sort((a,b)=>b.date.localeCompare(a.date));
   const t=todayStr(); const up=parties.filter(p=>p.date>=t).reverse(); const past=parties.filter(p=>p.date<t);
   const pcard=p=>`<button class="card" style="text-align:start;width:100%" data-go="party-${p.id}"><div class="row"><div class="bday-day"><b class="num">${p.date.slice(8,10)}</b><span>${monthShort(p.date.slice(0,7))}</span></div><div class="grow"><b>${esc(p.title)}</b><div class="muted small">${p.time?'<span class="num">'+esc(p.time)+'</span> · ':''}${esc(p.place||'')}</div><div class="small"><span class="num">${partyCount(p.id)}</span>${p.capacity?' / <span class="num">'+p.capacity+'</span>':''} مشترك${p.price? ' · '+money(p.price)+' للطفل':''}</div></div>${I('back','chev')}</div></button>`;
@@ -625,7 +628,7 @@ function vEvents(){
 
 function vParty(id){
   const p=S.parties.find(x=>x.id===id); if(!p) return `${bar('الحفلة','', 'events')}<div class="empty">${loading()?'بنحمّل...':'الحفلة دي مش موجودة'}</div>`;
-  const sec=isMgr()?null:S.role;
+  const sec=seeAll()?null:S.role;
   const joins=S.charges.filter(c=>c.partyId===id).map(c=>({c, s:S.students.get(c.studentId)})).filter(x=>x.s && (!sec || x.s.section===sec));
   const allCount=partyCount(id);
   const collected = joins.reduce((a,x)=>a+(Number(x.c.amount)||0),0);
@@ -692,7 +695,7 @@ function vAdmin(){
       ${menuItem('events','party','الحفلات','إضافة حفلات وتعديلها والمشتركين')}
       ${menuItem('admin-info','info','بيانات الحضانة','الاسم والتليفون والعنوان اللي بيظهروا في الإيصالات')}
       ${menuItem('admin-msgs','msg','رسائل واتساب','نص التذكير بالمتبقي والتهنئة والإيصال')}
-      ${menuItem('admin-pins','lock','الأرقام السرية','رقم المدير وموظفة العربي وموظفة اللغات')}
+      ${menuItem('admin-pins','lock','الأرقام السرية','المديرة والموظفات ومس نهله')}
       ${menuItem('admin-backup','dl','نسخة احتياطية','تنزيل كل البيانات في ملف Excel')}
     </nav>
   </div>`;
@@ -847,11 +850,11 @@ function vAdminMsgs(){ if(!isMgr()) return vDenied(); const s=settings(); return
   <div class="card f"><label for="m_rc">رسالة الإيصال</label><textarea id="m_rc">${esc(s.tplReceipt)}</textarea></div>
   <button class="btn block" type="submit">حفظ الرسائل</button></form>`; }
 function vAdminPins(){ if(!isMgr()) return vDenied(); return `${bar('الأرقام السرية','', 'admin')}
-  <form id="pinform" class="stack"><p class="muted small">كل موظفة بتدخل برقمها وبتشوف قسمها بس. بتسجل الحضور والدفعات والمصروفات وتكمّل بيانات الطلاب، وماتقدرش تغيّر الرسوم ولا تمسح طلاب ولا تدخل الإعدادات أو المرتبات.</p>
-  ${[['manager','المديرة'],['ar','موظفة القسم العربي'],['en','موظفة قسم اللغات']].map(([k,l])=>`<div class="card f"><label for="pin_${k}">${l}</label><input id="pin_${k}" type="password" inputmode="numeric" pattern="[0-9]{4,6}" maxlength="6" placeholder="سيبه فاضي لو مش عايز تغيّره" autocomplete="new-password"></div>`).join('')}
+  <form id="pinform" class="stack"><p class="muted small">كل موظفة بتدخل برقمها وبتشوف قسمها بس، و${esc(staffName('both'))} بتدخل العربي واللغات بنفس الاسم. بتسجل الحضور والدفعات والمصروفات وتكمّل بيانات الطلاب، وماتقدرش تغيّر الرسوم ولا تمسح طلاب ولا تدخل الإعدادات أو المرتبات.</p>
+  ${[['manager','المديرة'],['ar','موظفة القسم العربي'],['en','موظفة قسم اللغات'],['both',staffName('both')+' · عربي ولغات']].map(([k,l])=>{ const unset=k==='both' && !settings().pins.both; return `<div class="card f"><label for="pin_${k}">${esc(l)} ${unset?'<span class="pill warn">لسه مالهاش رقم</span>':''}</label><input id="pin_${k}" type="password" inputmode="numeric" pattern="[0-9]{4,6}" maxlength="6" placeholder="${unset?'اكتبي رقم سري عشان تقدر تدخل':'سيبه فاضي لو مش عايز تغيّره'}" autocomplete="new-password"></div>`; }).join('')}
   <p class="hint">من 4 لـ 6 أرقام، وكل رقم لازم يكون مختلف. اللي هيتغير رقمها هتخرج وتدخل بالرقم الجديد.</p>
   <div class="card stack"><b>أسماء الموظفات</b><p class="hint">كل موظفة بتكتب اسمها أول مرة تدخل. تقدري تصححيه من هنا.</p>
-  ${['ar','en'].map(k=>`<div class="f"><label for="nm_${k}">${SEC[k]}</label><input id="nm_${k}" value="${esc(staffName(k))}" placeholder="لسه ماسجلتش اسمها"></div>`).join('')}</div>
+  ${['ar','en','both'].map(k=>`<div class="f"><label for="nm_${k}">${secLabel(k)}</label><input id="nm_${k}" value="${esc(staffName(k))}" placeholder="لسه ماسجلتش اسمها"></div>`).join('')}</div>
   <button class="btn block" type="submit">حفظ الأرقام</button></form>`; }
 function vAdminBackup(){ if(!isMgr()) return vDenied(); return `${bar('نسخة احتياطية','', 'admin')}
   <div class="stack"><div class="card stack"><p>ملف Excel فيه الطلاب بحساباتهم، الدفعات، المصروفات، الحفلات، الحضور، والموظفين والمرتبات.</p>
@@ -860,6 +863,7 @@ function vAdminBackup(){ if(!isMgr()) return vDenied(); return `${bar('نسخة 
   <div class="card stack"><h2 style="font-size:18px">المزامنة مع تطبيق الموبايل (APK)</h2>
     <p class="hint">ابعتي لكل موظفة ملف بيانات قسمها على الواتس، وهي تستورده في التطبيق على موبايلها. وهي تبعتلك ملف تحديثاتها وانتي تستورديه هنا، فيتضاف كل اللي سجلته.</p>
     <div class="btns"><button class="btn ghost" data-act="exp-snap" data-scope="ar">${I('wa')} ملف لموظفة العربي</button><button class="btn ghost" data-act="exp-snap" data-scope="en">${I('wa')} ملف لموظفة اللغات</button></div>
+    <button class="btn ghost" data-act="exp-snap" data-scope="both">${I('wa')} ملف لـ${esc(staffName('both'))} (القسمين)</button>
     <button class="btn ghost" data-act="exp-snap" data-scope="all">${I('dl')} نسخة كاملة (للمديرة)</button>
     ${S.local? `<button class="btn ghost" data-act="exp-upd">${I('wa')} تصدير تعديلاتي على الموبايل ده</button>`:''}
     <label class="btn" for="impfile">${I('dl')} استيراد ملف تحديثات</label><input id="impfile" type="file" accept=".json,application/json,*/*" hidden>
@@ -907,19 +911,19 @@ function cacheDocs(){
   [['payments',S.payments],['charges',S.charges],['expenses',S.expenses],['parties',S.parties],['staff',S.staff],['salaries',S.salaries],['log',S.log]].forEach(([c,arr])=>arr.forEach(x=>{ const {id,...r}=x; add(c,id,r); }));
   S.attendance.forEach((d,id)=>add('attendance',id,d));
   if(S.settings) add('meta','settings',S.settings);
-  ['ar','en'].forEach(k=>{ if(S.names[k]) add('meta','name-'+k,S.names[k]); });
+  ['ar','en','both'].forEach(k=>{ if(S.names[k]) add('meta','name-'+k,S.names[k]); });
   return out;
 }
 function makeBundle(kind, scope){
   let docs;
   if(kind==='update'){ docs=S.db.mine().map(([p,d])=>({p, d: d._del? null : d, u:Number(d._u)||0})); }
   else {
-    const inSec=d=>scope==='all' || !d.section || d.section===scope;
+    const inSec=d=>scope==='all' || scope==='both' || !d.section || d.section===scope;
     docs=cacheDocs().filter(({p,d})=>{ const c=p.split('/')[0];
       if(scope==='all') return true;
       if(['staff','salaries','log','visits'].includes(c)) return false;
-      if(c==='expenses') return !d.private && (d.section===scope || d.section==='all');
-      if(c==='parties') return !d.sections || d.sections.includes(scope);
+      if(c==='expenses') return !d.private && (scope==='both' || d.section===scope || d.section==='all');
+      if(c==='parties') return scope==='both' || !d.sections || d.sections.includes(scope);
       if(c==='meta') return true;
       return inSec(d);
     }).map(({p,d})=>({p, d, u:Number(d._u)||0}));
@@ -935,7 +939,7 @@ async function exportBundle(kind, scope){
   const b=makeBundle(kind, scope);
   if(!b.docs.length){ toast(kind==='update'? 'مفيش تحديثات لسه' : 'مفيش بيانات'); return; }
   const who=(myName()||ROLE[S.role]||'').replace(/\s+/g,'-');
-  const fn = kind==='update' ? `تحديثات-${who}-${todayStr()}.json` : `بيانات-الأوركيدا-${scope==='all'?'كاملة':SECS[scope]}-${todayStr()}.json`;
+  const fn = kind==='update' ? `تحديثات-${who}-${todayStr()}.json` : `بيانات-الأوركيدا-${scope==='all'?'كاملة':scope==='both'?'القسمين':SECS[scope]}-${todayStr()}.json`;
   const ok=await saveFile(fn, JSON.stringify(b));
   if(ok && kind==='update'){ store.set('orchida_last_export', {at:nowIso(), n:b.docs.length}); logAct('export', `بعتت ملف تحديثات فيه ${b.docs.length} عنصر`); render(); }
   if(ok && kind!=='update') toast('اتجهز الملف، ابعتيه على الواتس');
@@ -957,7 +961,7 @@ async function planImport(b){
       if(!['payments','charges','expenses','attendance','log','students','meta'].includes(c)) continue;
       if(c==='meta' && id!=='name-'+sec) continue;
       if(c==='expenses' && it.d?.private) continue;
-      if(it.d && it.d.section && it.d.section!==sec && !(c==='expenses' && it.d.section==='all')) continue;
+      if(sec!=='both' && it.d && it.d.section && it.d.section!==sec && !(c==='expenses' && it.d.section==='all')) continue;
       if(c==='students'){ if(!it.d) continue; const cur=S.students.get(id); if(!cur) continue; const upd={}; ['fullName','birth','address','phones','notes'].forEach(k=>{ const v=it.d[k]; if(v && !(Array.isArray(v)&&!v.length) && JSON.stringify(v)!==JSON.stringify(cur[k]??'')) upd[k]=v; }); if(Object.keys(upd).length) items.push({p:it.p, c, mode:'fields', upd, by:it.d.updatedByName}); continue; }
       if(c==='meta' && cache.has(it.p)) continue;
     } else if(!isMgr() && ['staff','salaries'].includes(c)) continue;
@@ -972,7 +976,7 @@ async function startImport(file){
   if(!b || b.app!=='orchida' || !Array.isArray(b.docs)){ toast('الملف ده مش ملف بيانات الأوركيدا'); return; }
   const {items, reason}=await planImport(b); pendingImport={b, items};
   const cnt={}; items.forEach(x=>{ const k=x.c+(x.mode==='del'?'-del':''); cnt[k]=(cnt[k]||0)+1; });
-  openSheet(`<h2>استيراد ملف</h2><div class="card"><dl class="kv"><dt>من</dt><dd>${esc(b.from?.name||ROLE[b.from?.role]||'')} ${b.from?.role&&b.from.role!=='manager'?'· '+SEC[b.from.role]:''}</dd><dt>نوع الملف</dt><dd>${b.kind==='update'?'تحديثات':'نسخة بيانات'}</dd><dt>اتعمل</dt><dd>${fmtWhen(b.at)}</dd></dl></div>
+  openSheet(`<h2>استيراد ملف</h2><div class="card"><dl class="kv"><dt>من</dt><dd>${esc(b.from?.name||ROLE[b.from?.role]||'')} ${b.from?.role&&b.from.role!=='manager'?'· '+secLabel(b.from.role):''}</dd><dt>نوع الملف</dt><dd>${b.kind==='update'?'تحديثات':'نسخة بيانات'}</dd><dt>اتعمل</dt><dd>${fmtWhen(b.at)}</dd></dl></div>
     ${reason? `<p class="note" style="margin-top:12px">${esc(reason)}</p>` : items.length? `<div class="card" style="margin-top:12px"><div class="sec-title"><h2>هيتضاف أو يتحدّث</h2></div>${Object.entries(cnt).map(([k,v])=>`<div class="total-line"><span>${k.endsWith('-del')? 'حذف '+COL_AR[k.slice(0,-4)] : COL_AR[k]}</span><b class="num">${v}</b></div>`).join('')}</div><p class="hint" style="margin:10px 0">الحاجات اللي عندك أحدث منها مش هتتغير، واستيراد نفس الملف مرتين مش هيكرر حاجة.</p><button class="btn block" data-act="doimport" id="impgo">تطبيق التحديثات</button>` : `<p class="note" style="margin-top:12px">كل اللي في الملف ده موجود عندك بالفعل.</p>`}`);
 }
 async function doImport(btn){
@@ -1010,7 +1014,7 @@ async function flushAtt(){
   }
 }
 window.addEventListener('pagehide', ()=>{ if(Object.keys(attLocal).length) flushAtt(); });
-function attUnrecorded(){ if(new Date().getDay()===5) return false; const secs=isMgr()?['ar','en']:[S.role]; return secs.some(sec=>activeStudents(sec).length && !Object.keys(marksOf(sec,todayStr())).length); }
+function attUnrecorded(){ if(new Date().getDay()===5) return false; const secs=seeAll()?['ar','en']:[S.role]; return secs.some(sec=>activeStudents(sec).length && !Object.keys(marksOf(sec,todayStr())).length); }
 function attMonthDocs(sec, ym){ return [...S.attendance.values()].filter(d=>d.section===sec && (d.date||'').startsWith(ym)); }
 function studentAtt(st, ym){ const docs=attMonthDocs(st.section, ym); const r={p:0,a:0,l:0,days:0,absDates:[]}; docs.forEach(d=>{ const v=d.marks?.[st.id]; if(v){ r.days++; r[v]++; if(v==='a') r.absDates.push(d.date); } }); r.absDates.sort().reverse(); return r; }
 function studentAttCard(s){
@@ -1027,10 +1031,10 @@ function dashAtt(){
 }
 let attDate='', attTab='day', attQuery='', attMonth='';
 function vAttend(sec){
-  if(sec!=='ar' && sec!=='en') sec = isMgr()? 'ar' : S.role;
+  if(sec!=='ar' && sec!=='en') sec = seeAll()? 'ar' : S.role;
   if(!allowedSec(sec)) return vDenied();
   const date=attDate||todayStr(); const set=settings(); const list=activeStudents(sec);
-  const secTabs = isMgr()? `<div class="tabs" role="tablist"><button role="tab" aria-selected="${sec==='ar'}" data-go="attend-ar">عربي</button><button role="tab" aria-selected="${sec==='en'}" data-go="attend-en">لغات</button></div>`:'';
+  const secTabs = seeAll()? `<div class="tabs" role="tablist"><button role="tab" aria-selected="${sec==='ar'}" data-go="attend-ar">عربي</button><button role="tab" aria-selected="${sec==='en'}" data-go="attend-en">لغات</button></div>`:'';
   const modeTabs = `<div class="tabs" role="tablist"><button role="tab" aria-selected="${attTab==='day'}" data-atttab="day">كشف اليوم</button><button role="tab" aria-selected="${attTab==='report'}" data-atttab="report">تقرير الشهر</button></div>`;
   if(attTab==='report'){
     const ym=attMonth||ymNow(); const days=attMonthDocs(sec, ym).filter(d=>Object.keys(d.marks||{}).length).length;
@@ -1118,7 +1122,7 @@ function sheetPay(sid){
 }
 function sheetCharge(sid){ const s=S.students.get(sid); openSheet(`<h2>رسوم إضافية · ${esc(s.name)}</h2><form id="chform" class="stack" data-s="${sid}"><div class="f"><label for="c_t">البند</label><input id="c_t" required list="chl" placeholder="زي، كتب، رحلة"><datalist id="chl"><option>زي الحضانة</option><option>كتب وأدوات</option><option>رحلة</option><option>رسوم تسجيل</option><option>تصوير</option></datalist></div><div class="fg"><div class="f"><label for="c_a">المبلغ</label><input id="c_a" type="number" inputmode="numeric" min="1" required></div><div class="f"><label for="c_d">التاريخ</label><input id="c_d" type="date" value="${todayStr()}"></div></div><button class="btn block" type="submit">إضافة</button></form>`); }
 function sheetExpense(){
-  const secs = isMgr()? [['all','الحضانة كلها'],['ar','القسم العربي'],['en','قسم اللغات']] : [[S.role, SEC[S.role]]];
+  const secs = seeAll()? [['all','الحضانة كلها'],['ar','القسم العربي'],['en','قسم اللغات']] : [[S.role, SEC[S.role]]];
   openSheet(`<h2>مصروف جديد</h2><form id="expform" class="stack"><div class="f"><label for="e_c">النوع</label><select id="e_c">${EXP_CATS.map(c=>`<option>${c}</option>`).join('')}</select></div><div class="f"><label for="e_t">البيان</label><input id="e_t" placeholder="مثلاً: ألوان وكراسات"></div><div class="fg"><div class="f"><label for="e_a">المبلغ</label><input id="e_a" type="number" inputmode="numeric" min="1" required></div><div class="f"><label for="e_d">التاريخ</label><input id="e_d" type="date" value="${todayStr()}"></div></div><div class="f"><label for="e_s">على حساب</label><select id="e_s">${secs.map(([k,l])=>`<option value="${k}">${l}</option>`).join('')}</select></div><button class="btn block" type="submit">حفظ المصروف</button></form>`);
 }
 function sheetParty(pid){
@@ -1134,7 +1138,7 @@ function sheetParty(pid){
   <button class="btn block" type="submit">حفظ</button>${pid?`<button class="btn danger block" type="button" data-act="delparty" data-id="${pid}">${I('trash')} حذف الحفلة</button>`:''}</form>`);
 }
 function sheetJoin(pid){
-  const p=S.parties.find(x=>x.id===pid); const sec=isMgr()?null:S.role;
+  const p=S.parties.find(x=>x.id===pid); const sec=seeAll()?null:S.role;
   const pool=activeStudents(sec).filter(s=>(!p.sections || p.sections.includes(s.section)) && !S.charges.some(c=>c.partyId===pid && c.studentId===s.id));
   openSheet(`<h2>إضافة مشترك · ${esc(p.title)}</h2><div class="search"><input id="jq" type="search" placeholder="اكتب اسم الطالب" autocomplete="off" aria-label="بحث">${I('search')}</div><div class="list" id="jlist" style="margin-top:10px">${joinRows(pool,'')}</div>`);
   $('#jq').addEventListener('input',e=>{ $('#jlist').innerHTML=joinRows(pool, e.target.value); });
@@ -1252,9 +1256,9 @@ document.addEventListener('click', async e=>{
   else if(act==='delst'){ if(!confirmTap(a,'s'+a.dataset.id)) return; const id=a.dataset.id; const sec=S.students.get(id)?.section; const nm=S.students.get(id)?.name; await write('students/'+id,null,'delete'); logAct('del', `مسحت الطالب ${nm||''}`); toast('اتمسح الطالب'); admSec=sec||admSec; go('admin-students'); }
   else if(act==='deffee'){ const sec=$('#f_sec').value, plan=$('#f_plan').value, f=settings().fees[sec]; $('#f_fee').value = plan==='yearly'? f.yearly : f.monthly; if($('#f_bus').checked) $('#f_busfee').value = plan==='yearly'? f.busYearly : f.busMonthly; }
   else if(act==='bulkfee'){ await bulkFee(a); }
-  else if(act==='mark'){ const sec=route==='attend'&&(param==='ar'||param==='en')? param : S.role; const date=attDate||todayStr(); const cur=marksOf(sec,date)[a.dataset.s]; setMark(sec,date,a.dataset.s, cur===a.dataset.v? '' : a.dataset.v); }
-  else if(act==='markall'){ const sec=route==='attend'&&(param==='ar'||param==='en')? param : S.role; const date=attDate||todayStr(); const m=marksOf(sec,date); const id=attId(sec,date); const add={}; activeStudents(sec).forEach(s=>{ if(!m[s.id]) add[s.id]='p'; }); attLocal[id]={...(attLocal[id]||{}), ...add}; clearTimeout(attTimer); attTimer=setTimeout(flushAtt,300); render(); }
-  else if(act==='clearatt'){ if(!confirmTap(a,'clr')) return; const sec=route==='attend'&&(param==='ar'||param==='en')? param : S.role; const date=attDate||todayStr(); const id=attId(sec,date); const z={}; Object.keys(marksOf(sec,date)).forEach(k=>z[k]=''); attLocal[id]=z; clearTimeout(attTimer); attTimer=setTimeout(flushAtt,300); render(); }
+  else if(act==='mark'){ const sec=route==='attend'&&(param==='ar'||param==='en')? param : (seeAll()?'ar':S.role); const date=attDate||todayStr(); const cur=marksOf(sec,date)[a.dataset.s]; setMark(sec,date,a.dataset.s, cur===a.dataset.v? '' : a.dataset.v); }
+  else if(act==='markall'){ const sec=route==='attend'&&(param==='ar'||param==='en')? param : (seeAll()?'ar':S.role); const date=attDate||todayStr(); const m=marksOf(sec,date); const id=attId(sec,date); const add={}; activeStudents(sec).forEach(s=>{ if(!m[s.id]) add[s.id]='p'; }); attLocal[id]={...(attLocal[id]||{}), ...add}; clearTimeout(attTimer); attTimer=setTimeout(flushAtt,300); render(); }
+  else if(act==='clearatt'){ if(!confirmTap(a,'clr')) return; const sec=route==='attend'&&(param==='ar'||param==='en')? param : (seeAll()?'ar':S.role); const date=attDate||todayStr(); const id=attId(sec,date); const z={}; Object.keys(marksOf(sec,date)).forEach(k=>z[k]=''); attLocal[id]=z; clearTimeout(attTimer); attTimer=setTimeout(flushAtt,300); render(); }
   else if(act==='attday'){ const d=new Date((attDate||todayStr())+'T00:00:00'); d.setDate(d.getDate()+Number(a.dataset.d)); const nd=`${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}`; if(nd>todayStr()) return; attDate=nd; render(); }
   else if(act==='exp-snap') exportBundle('snapshot', a.dataset.scope);
   else if(act==='exp-upd') exportBundle('update');
@@ -1357,12 +1361,12 @@ document.addEventListener('submit', async e=>{
       logAct('sal', `صرفت مرتب ${st.name} ${net.toLocaleString('en-US')} ج.م`); closeSheet(); toast('اتصرف المرتب');
     }
     else if(f.id==='pinform'){
-      const pp=settings().pins; const cur={manager:pp.manager, ar:pp.ar, en:pp.en}; const lens={manager:4, ar:4, en:4, ...(S.settings?.pinLenMap||{})}; delete lens.staff; let changed=false;
-      for(const k of ['ar','en']){ const nm=v('nm_'+k); if(nm && nm!==staffName(k)){ await write('meta/name-'+k,{name:nm, section:k, setAt:nowIso()}); logAct('edit', `غيّرت اسم ${ROLE[k]} لـ ${nm}`); changed=true; } }
-      for(const k of ['manager','ar','en']){ const p=v('pin_'+k); if(!p) continue; if(!/^\d{4,6}$/.test(p)){ toast('الرقم السري لازم يكون من 4 لـ 6 أرقام'); btn.disabled=false; return; } cur[k]=await sha(p); lens[k]=p.length; changed=true; }
+      const pp=settings().pins; const cur={manager:pp.manager, ar:pp.ar, en:pp.en}; if(pp.both) cur.both=pp.both; const lens={manager:4, ar:4, en:4, ...(S.settings?.pinLenMap||{})}; delete lens.staff; let changed=false;
+      for(const k of ['ar','en','both']){ const nm=v('nm_'+k); if(nm && nm!==staffName(k)){ await write('meta/name-'+k,{name:nm, section:k, setAt:nowIso()}); logAct('edit', `غيّرت اسم ${ROLE[k]} لـ ${nm}`); changed=true; } }
+      for(const k of ['manager','ar','en','both']){ const p=v('pin_'+k); if(!p) continue; if(!/^\d{4,6}$/.test(p)){ toast('الرقم السري لازم يكون من 4 لـ 6 أرقام'); btn.disabled=false; return; } cur[k]=await sha(p); lens[k]=p.length; changed=true; }
       const vals=Object.values(cur); if(new Set(vals).size!==vals.length){ toast('كل رقم سري لازم يكون مختلف'); btn.disabled=false; return; }
       if(!changed){ toast('مفيش تغيير'); btn.disabled=false; return; }
-      if(cur.manager!==pp.manager || cur.ar!==pp.ar || cur.en!==pp.en) await saveSettings({pins:cur, pinLenMap:lens, pinLens:[...new Set(Object.values(lens))]});
+      if(cur.manager!==pp.manager || cur.ar!==pp.ar || cur.en!==pp.en || cur.both!==pp.both) await saveSettings({pins:cur, pinLenMap:lens, pinLens:[...new Set(Object.values(lens))]});
       if(S.role==='manager') store.set('orchida_session',{role:'manager', h:cur.manager}); toast('اتحفظ'); go('admin');
     }
   }catch(err){ if(btn){ btn.disabled=false; } }
