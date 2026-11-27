@@ -427,14 +427,16 @@ function subscribe(){
   S.db.collection('log').orderBy('at','desc').limit(300).onSnapshot(snap=>{ S.log=snap.docs.map(d=>({id:d.id, ...d.data()})); if(!snap.metadata.fromCache) S.ready.log=true; done(); render(); }, ()=>{ S.ready.log=true; render(); });
   S.db.doc('meta/settings').onSnapshot(snap=>{ S.settings = snap.exists ? snap.data() : null; if(!snap.metadata.fromCache) S.ready.settings=true; done(); checkSession(); render(); }, ()=>{ S.ready.settings=true; render(); });
 }
-const loading = () => !Object.values(S.ready).every(Boolean) && !S.timedOut;
+const loading = () => (!Object.values(S.ready).every(Boolean) && !S.timedOut) || (S.cloud && !!Cloud.user && !Cloud.firstDone && !S.students.size);
 
 /* ---------- session ---------- */
 async function checkSession(){
+  if(S.cloud) return;
   const sess=store.get('orchida_session'); if(!sess || !S.role) return;
   const pins=settings().pins; if(pins && pins[pinKey(sess.role)] !== sess.h){ S.role=null; store.del('orchida_session'); go('login'); }
 }
 const pinKey = r => r;
+const photoSrc = ph => /^data:image\//.test(ph||'') ? ph : '/_blob/'+esc(ph||'');
 const pinLens = () => (S.settings && S.settings.pinLens) || [4];
 const staffName = r => (S.names[r] && S.names[r].name) || (r==='both' ? 'مس نهله' : '');
 const myName = () => S.role==='manager' ? 'المديرة' : staffName(S.role);
@@ -446,6 +448,7 @@ function trackVisit(kind, role){
   visitQ = visitQ.then(async()=>{ try{
     const ref=S.db.doc('visits/'+S.meId); const snap=await ref.get(); const d=snap.exists? {...snap.data()} : {firstSeen:nowIso(), events:[], badPins:0};
     const ev={at:nowIso(), kind, role:role||null}; const upd={...d, lastSeen:ev.at, events:[ev, ...(d.events||[])].slice(0,20)};
+    if(S.cloud){ const m=navigator.userAgent.match(/Android[^;]*;\s*([^;)]+)/); upd.device=(m? m[1].replace(/\s*Build.*$/,'') : /iPhone/.test(navigator.userAgent)? 'iPhone' : /Windows/.test(navigator.userAgent)? 'كمبيوتر ويندوز' : /Mac/.test(navigator.userAgent)? 'ماك' : 'متصفح').trim(); upd.app=window.AndroidBridge? 'apk' : 'web'; }
     if(kind==='login'){ upd.lastLogin=ev.at; upd.lastRole=role; }
     if(kind==='badpin'){ upd.badPins=(Number(d.badPins)||0)+1; upd.lastBadPin=ev.at; }
     if(kind==='open' && role) upd.lastRole=role;
@@ -453,34 +456,69 @@ function trackVisit(kind, role){
   }catch(e){} });
 }
 async function logAct(type, text, extra={}, id){ if(!S.db) return; try{ await S.db.doc('log/'+(id||uid())).set({at:new Date().toISOString(), ...who(), type, text, ...extra}); }catch(e){} }
+let loginRole = store.get('orchida_last_role') || '';
+async function tryPinCloud(pin){
+  if(!loginRole){ $('#pinmsg').textContent='اختاري انتي مين الأول'; return 'norole'; }
+  try{ await Cloud.auth.signInWithEmailAndPassword(ROLE_EMAIL(loginRole), PIN_PW(pin));
+    const lens=store.get('orchida_pinlens')||{}; lens[loginRole]=pin.length; store.set('orchida_pinlens',lens); store.set('orchida_last_role', loginRole);
+    S.role=loginRole; store.set('orchida_session',{role:loginRole, cloud:1}); trackVisit('login', loginRole); go('home'); return true;
+  }catch(e){ const c=e&&e.code||'';
+    if(c==='auth/too-many-requests'){ $('#pinmsg').textContent='محاولات كتير غلط، استني شوية وجربي تاني'; return 'msg'; }
+    if(c==='auth/network-request-failed'){ $('#pinmsg').textContent='محتاجة نت عشان تدخلي'; return 'msg'; }
+    return false; }
+}
 async function tryPin(pin){
   const h=await sha(pin); const pins=settings().pins;
   const role=['manager','ar','en','both'].find(k=>pins[k] && pins[k]===h);
   if(role){ S.role=role; store.set('orchida_session',{role,h}); trackVisit('login', role); go('home'); return true; }
   return false;
 }
-function logout(){ S.role=null; store.del('orchida_session'); go('login'); }
+function logout(){
+  if(S.cloud){ if(outbox.n()){ toast('فيه تعديلات لسه ماتبعتتش للسحابة، شغّلي النت الأول'); return; }
+    cloudStopPull(); try{ Cloud.auth.signOut(); }catch(e){} S.db.clear(); store.del('orchida_sync'); store.del('orchida_outbox'); S.names={}; }
+  S.role=null; store.del('orchida_session'); go('login'); }
 
 /* ---------- router ---------- */
 let route='login', param='';
 function go(r){ const h = r ? '#'+r : ''; if(location.hash!==h){ location.hash=h; } else { parse(); render(); } }
-function parse(){ const h=location.hash.slice(1)||''; const m=h.match(/^([a-z]+)(?:-(.+))?$/); route = m? m[1] : 'home'; param = m? (m[2]||'') : ''; if(!S.role) route='login'; }
+function parse(){ const h=location.hash.slice(1)||''; const m=h.match(/^([a-z]+)(?:-(.+))?$/); route = m? m[1] : 'home'; param = m? (m[2]||'') : ''; if(!S.role && !(S.cloud && route==='setup')) route='login'; }
 window.addEventListener('hashchange', ()=>{ parse(); closeSheet(); render(); window.scrollTo(0,0); });
 
 function bar(title, sub='', backTo='home', extra=''){ return `<header class="bar"><button class="ib" data-go="${backTo}" aria-label="رجوع">${I('back')}</button><h1>${esc(title)}${sub?`<span class="sub">${sub}</span>`:''}</h1>${extra}</header>`; }
 
 /* ---------- views ---------- */
+function vSetup(){
+  return `<section class="pin-wrap"><img src="logo.webp" alt="حضانة الأوركيدا"><h2 style="font-size:22px">تجهيز الحسابات لأول مرة</h2>
+  <form id="setupform" class="stack" style="width:100%;max-width:360px"><p class="hint">اكتب رقم سري لكل حساب، من 4 لـ 6 أرقام. الخطوة دي بتتعمل مرة واحدة بس.</p>
+  ${LOGIN_ROLES.map(([k,l])=>`<div class="f"><label for="su_${k}">${l}</label><input id="su_${k}" type="password" inputmode="numeric" pattern="[0-9]{4,6}" maxlength="6" required autocomplete="new-password"></div>`).join('')}
+  <button class="btn block" type="submit">إنشاء الحسابات</button><p class="hint" id="setupmsg"></p></form></section>`;
+}
+const LOGIN_ROLES=[['manager','المديرة'],['ar','موظفة العربي'],['en','موظفة اللغات'],['both','مس نهله']];
 function vLogin(){
+  if(S.cloud) return `<section class="pin-wrap"><img src="logo.webp" alt="حضانة الأوركيدا"><h2 style="font-size:22px">مين بيدخل؟</h2>
+  <div class="chips" role="group" aria-label="اختيار الحساب" style="justify-content:center;flex-wrap:wrap;overflow:visible">${LOGIN_ROLES.map(([k,l])=>`<button class="chip" data-act="loginrole" data-r="${k}" aria-pressed="${loginRole===k}">${l}</button>`).join('')}</div>
+  <div class="dots" id="dots">${'<i></i>'.repeat(4)}</div>
+  <p class="muted small" id="pinmsg">${loginRole? 'اكتبي الرقم السري' : 'اختاري الحساب وبعدين اكتبي الرقم السري'}</p>
+  <div class="pad">${[1,2,3,4,5,6,7,8,9].map(n=>`<button data-pin="${n}">${n}</button>`).join('')}<button class="fn" data-pin="c">مسح</button><button data-pin="0">0</button><button class="fn" data-pin="b">⌫</button></div>
+  <button class="btn block" data-act="pinok" style="max-width:320px;margin-top:12px">دخول</button></section>`;
   return `<section class="pin-wrap"><img src="logo.webp" alt="حضانة الأوركيدا"><h2 style="font-size:22px">ادخل الرقم السري</h2><div class="dots" id="dots">${'<i></i>'.repeat(4)}</div>
   <p class="muted small" id="pinmsg">المديرة وكل موظفة ليهم رقم سري خاص</p>
   <div class="pad">${[1,2,3,4,5,6,7,8,9].map(n=>`<button data-pin="${n}">${n}</button>`).join('')}<button class="fn" data-pin="c">مسح</button><button data-pin="0">0</button><button class="fn" data-pin="b">⌫</button></div>
-  ${S.local? `<label class="lnk" for="impfile" style="margin-top:14px">استيراد ملف من المديرة</label><input id="impfile" type="file" accept=".json,application/json,*/*" hidden>`:''}</section>`;
+  ${S.local && !S.cloud? `<label class="lnk" for="impfile" style="margin-top:14px">استيراد ملف من المديرة</label><input id="impfile" type="file" accept=".json,application/json,*/*" hidden>`:''}</section>`;
 }
 let pinBuf='';
+async function submitPinCloud(){
+  if(pinBuf.length<4){ $('#pinmsg').textContent='الرقم السري من 4 لـ 6 أرقام'; return; }
+  const pin=pinBuf; $('#pinmsg').textContent='بيتأكد...'; const ok=await tryPinCloud(pin);
+  if(ok===true){ pinBuf=''; return; }
+  pinBuf=''; const dots=$('#dots'); if(dots){ dots.innerHTML='<i></i>'.repeat(4); if(ok===false){ dots.classList.remove('shake'); void dots.offsetWidth; dots.classList.add('shake'); $('#pinmsg').textContent='الرقم السري غلط'; } }
+}
 async function pinPress(k){
+  if(k==='ok'){ if(S.cloud) await submitPinCloud(); return; }
   if(k==='c') pinBuf=''; else if(k==='b') pinBuf=pinBuf.slice(0,-1); else if(pinBuf.length<6) pinBuf+=k;
   const dots=$('#dots'); const len=Math.max(4,pinBuf.length);
   dots.innerHTML=Array.from({length:len},(_,i)=>`<i class="${i<pinBuf.length?'on':''}"></i>`).join('');
+  if(S.cloud){ const known=(store.get('orchida_pinlens')||{})[loginRole]; if(known && pinBuf.length===known) await submitPinCloud(); return; }
   if(pinBuf.length>=4){ const ok=await tryPin(pinBuf); if(ok){ pinBuf=''; } else if(!pinLens().some(l=>l>pinBuf.length)){ dots.classList.remove('shake'); void dots.offsetWidth; dots.classList.add('shake'); trackVisit('badpin'); $('#pinmsg').textContent='الرقم السري غلط'; pinBuf=''; setTimeout(()=>{ if($('#dots')) $('#dots').innerHTML='<i></i>'.repeat(4); },350); } }
 }
 function vName(){
@@ -499,7 +537,8 @@ function vHome(){
   <img class="home-logo" src="logo.webp" alt="حضانة الأوركيدا">
   <p class="hello">${esc(set.nurseryName)} · ${S.role==='manager'?'المديرة':esc(staffName(S.role)||ROLE[S.role])+' · '+secLabel(S.role)}</p>
   ${S.db? '' : `<div class="note" style="margin-bottom:12px">التطبيق مش متصل بقاعدة البيانات. افتحه من الرابط بتاعه وانت مسجل دخول في Claude.</div>`}
-  ${S.local && !S.students.size? syncCard() : ''}
+  ${cloudPill()}
+  ${S.local && !S.cloud && !S.students.size? syncCard() : ''}
   ${loading()? `<p class="muted small" style="text-align:center">بنحمّل البيانات...</p>`:''}
   ${S.timedOut && !Object.values(S.ready).every(Boolean)? `<div class="note" style="margin-bottom:12px">البيانات لسه ماوصلتش، ممكن تكون آخر نسخة محفوظة. اتأكد من النت.</div>`:''}
   <div class="sec-btns">${secs.map(btn).join('')}</div>
@@ -509,7 +548,7 @@ function vHome(){
     <div class="tile-wrap"><button class="tile" style="width:100%" data-go="attend-${seeAll()?'ar':S.role}">${I('check')}الحضور والغياب</button>${attUnrecorded()? `<span class="dotbadge" style="background:var(--warn)">لسه</span>`:''}</div>
     ${isMgr()? `<div class="tile-wrap"><button class="tile" style="width:100%" data-go="admin">${I('gear')}الإعدادات ولوحة التحكم</button></div>` : `<div class="tile-wrap"><button class="tile" style="width:100%" data-act="logout">${I('out')}تسجيل خروج</button></div>`}
   </div>
-  ${S.local && S.students.size && !isMgr()? syncCard() : ''}`;
+  ${S.local && !S.cloud && S.students.size && !isMgr()? syncCard() : ''}`;
 }
 
 let listFilter='all', listQuery='';
@@ -558,7 +597,7 @@ function vStudent(id){
   const p1=phones[0];
   return `${bar(s.name, SEC[s.section], 'list-'+s.section, `<button class="ib" data-go="edit-${s.id}" aria-label="${isMgr()?'تعديل':'تكملة البيانات'}">${I('edit')}</button>`)}
   <div class="stack">
-    <div class="card hero"><div class="av ${s.section}">${s.photo? `<img src="/_blob/${esc(s.photo)}" alt="" onerror="this.remove()">` : esc((s.name||'?').trim()[0])}</div>
+    <div class="card hero"><div class="av ${s.section}">${s.photo? `<img src="${photoSrc(s.photo)}" alt="" onerror="this.remove()">` : esc((s.name||'?').trim()[0])}</div>
       <div class="grow"><h2 style="font-size:20px">${esc(s.fullName||s.name)}</h2><div class="btns" style="margin-top:6px;gap:6px"><span class="pill ${s.section}">${SEC[s.section]}</span><span class="pill">${PLAN[s.plan]||'شهري'}</span>${s.bus?`<span class="pill bus">${I('bus')} مشترك باص</span>`:'<span class="pill">بدون باص</span>'}${statusPill(c)}</div></div></div>
 
     ${nb && nb.days<=7? `<div class="banner">${I('cake')}<span class="grow"><b>${nb.days===0?'عيد ميلاده النهارده':'عيد ميلاده '+(nb.days===1?'بكرة':'بعد '+nb.days+' أيام')}</b><br><span class="small muted">هيكمل <span class="num">${nb.turns}</span> سنين</span></span>${p1?`<a class="btn wa sm" href="${waLink(p1, fill(set.tplBirthday,{'الاسم':s.name,'الحضانة':set.nurseryName}))}" target="_blank" rel="noopener">${I('wa')} تهنئة</a>`:''}</div>`:''}
@@ -662,7 +701,7 @@ function vAdmin(){
   const secBox=(sec,x)=>{ const r=x.t? Math.round(x.p/x.t*100):0; return `<div class="secbox"><h3><i style="background:var(--c-${sec})"></i>${SECS[sec]}</h3><div class="small muted" style="margin:4px 0 8px"><span class="num">${x.n}</span> طالب · <span class="num">${x.bus}</span> باص · <span class="num">${x.late}</span> عليهم فلوس</div><div class="total-line" style="padding:2px 0"><span class="small">المحصّل</span><b class="small t-ok">${money(x.p)}</b></div><div class="total-line" style="padding:2px 0"><span class="small">المتبقي</span><b class="small t-due">${money(x.r)}</b></div><div class="prog" style="height:8px;margin-top:6px"><i style="width:${r}%"></i></div><div class="small muted num" style="margin-top:3px">${r}% تحصيل</div></div>`; };
   return `${bar('لوحة التحكم', esc(set.nurseryName), 'home')}
   <div class="stack">
-    ${defaultPins? `<div class="note"><b>غيّر الأرقام السرية.</b> التطبيق شغال بالأرقام الافتراضية. <button class="lnk" data-go="admin-pins">غيّرها دلوقتي</button></div>`:''}
+    ${defaultPins && !S.cloud? `<div class="note"><b>غيّر الأرقام السرية.</b> التطبيق شغال بالأرقام الافتراضية. <button class="lnk" data-go="admin-pins">غيّرها دلوقتي</button></div>`:''}
     <div class="kpis">
       <div class="kpi wide"><span>نسبة التحصيل الكلية</span><div class="row" style="margin-top:6px"><div class="prog grow"><i style="width:${rate}%"></i></div><b class="num" style="font-size:18px;margin:0">${rate}%</b></div><div class="small muted" style="margin-top:6px">اتحصّل ${money(T.p)} من ${money(T.t)}</div></div>
       <div class="kpi"><span>تحصيل النهارده</span><b class="t-ok">${money(todayPay)}</b></div>
@@ -711,12 +750,12 @@ function ensureProfiles(ids){
 const roleTxt = r => r==='manager'? 'المديرة' : r? `${ROLE[r]}${staffName(r)? ' ('+staffName(r)+')':''}` : '';
 const evTxt = e => e.kind==='login'? `دخل برقم ${roleTxt(e.role)}` : e.kind==='badpin'? 'حاول يدخل برقم سري غلط' : e.role? `فتح التطبيق (${roleTxt(e.role)})` : 'فتح التطبيق ولسه مادخلش الرقم السري';
 function visitCard(v, full){
-  const pr=S.profiles[v.id]||{}; const nm=pr.name||''; const em=pr.email||'';
+  const pr=S.cloud? {} : (S.profiles[v.id]||{}); const nm=S.cloud? ('جهاز'+(v.device?' '+v.device:'')) : (pr.name||''); const em=pr.email||'';
   const status = v.lastLogin ? `<span class="pill ok">دخل التطبيق</span>` : `<span class="pill warn">فتح بس</span>`;
   const badToday=(v.events||[]).filter(e=>e.kind==='badpin' && (e.at||'').startsWith(todayStr())).length;
   return `<div class="li" style="align-items:flex-start">${pr.avatarUrl? `<img src="${esc(pr.avatarUrl)}" alt="" style="width:40px;height:40px;border-radius:13px;flex:none">` : `<div class="av sm">؟</div>`}
     <div class="grow" style="min-width:0"><b>${esc(nm||em||'حساب من غير اسم')}</b>${pr.isMe?' <span class="pill">إنت</span>':''} ${status}
-    ${em? `<div class="small num" style="direction:ltr;text-align:end;overflow-wrap:anywhere">${esc(em)}</div>` : `<div class="small muted">الإيميل مش ظاهر للحساب ده</div>`}
+    ${S.cloud? '' : em? `<div class="small num" style="direction:ltr;text-align:end;overflow-wrap:anywhere">${esc(em)}</div>` : `<div class="small muted">الإيميل مش ظاهر للحساب ده</div>`}
     <div class="small muted">${v.lastRole? 'آخر دخول برقم: '+esc(roleTxt(v.lastRole))+' · ':''}آخر ظهور ${fmtWhen(v.lastSeen)}</div>
     ${(v.badPins||0)? `<div class="small t-due">رقم سري غلط <span class="num">${v.badPins}</span> مرة${badToday? ' (منهم <span class="num">'+badToday+'</span> النهارده)':''} · آخر مرة ${fmtWhen(v.lastBadPin)}</div>`:''}
     ${full? `<details style="margin-top:6px"><summary class="small lnk" style="cursor:pointer">آخر الحركات</summary><div class="small muted" style="margin-top:4px">${(v.events||[]).map(e=>`<div>${fmtWhen(e.at)} · ${esc(evTxt(e))}</div>`).join('')}</div></details>`:''}
@@ -731,7 +770,7 @@ function vAdminVisits(){
   return `${bar('مين دخل التطبيق','للمديرة بس','admin')}<div class="stack">
     <div class="kpis"><div class="kpi"><span>حسابات فتحت التطبيق</span><b class="num">${list.length}</b></div><div class="kpi"><span>فتحوا النهارده</span><b class="num">${today}</b></div>${bad? `<div class="kpi wide"><span>محاولات برقم سري غلط النهارده</span><b class="t-due num">${bad}</b></div>`:''}</div>
     <div class="card">${list.length? `<div class="ledger">${list.map(v=>visitCard(v,true)).join('')}</div>` : `<div class="empty">${I('users')}<div>لسه محدش فتح التطبيق</div></div>`}</div>
-    <p class="hint">كل حساب Claude بيفتح الرابط بيظهر هنا بالاسم والإيميل، حتى لو مادخلش الرقم السري. لو الإيميل مش ظاهر لحساب معين، يبقى الاسم بس هو المتاح.</p></div>`;
+    <p class="hint">${S.cloud? 'كل موبايل أو كمبيوتر بيدخل التطبيق بيظهر هنا بنوع الجهاز وآخر حساب دخل بيه.' : 'كل حساب Claude بيفتح الرابط بيظهر هنا بالاسم والإيميل، حتى لو مادخلش الرقم السري. لو الإيميل مش ظاهر لحساب معين، يبقى الاسم بس هو المتاح.'}</p></div>`;
 }
 let logF='all';
 function vAdminLog(){
@@ -778,7 +817,7 @@ function vEdit(id){
   return `${bar(isNew?'طالب جديد':'تعديل '+s.name, '', isNew?'admin-students':'st-'+id)}
   <form id="stform" class="stack" data-id="${isNew?'':esc(id)}">
     <div class="card stack">
-      <div class="row"><div class="av ${s.section}" id="avprev">${s.photo?`<img src="/_blob/${esc(s.photo)}" alt="">`:esc((s.name||'؟').trim()[0]||'؟')}</div><div class="grow"><label class="btn ghost sm" for="photo">${I('cam')} صورة الطفل</label><input id="photo" type="file" accept="image/*" hidden><input id="photoId" type="hidden" value="${esc(s.photo||'')}"><p class="hint" id="photohint">${S.assets?'اختياري':'رفع الصور مش متاح في الفتحة دي'}</p></div></div>
+      <div class="row"><div class="av ${s.section}" id="avprev">${s.photo?`<img src="${photoSrc(s.photo)}" alt="">`:esc((s.name||'؟').trim()[0]||'؟')}</div><div class="grow"><label class="btn ghost sm" for="photo">${I('cam')} صورة الطفل</label><input id="photo" type="file" accept="image/*" hidden><input id="photoId" type="hidden" value="${esc(s.photo||'')}"><p class="hint" id="photohint">${S.assets?'اختياري':'رفع الصور مش متاح في الفتحة دي'}</p></div></div>
       ${lim? `<p class="note">تقدري تكمّلي الاسم بالكامل وتاريخ الميلاد والعنوان والتليفونات. الرسوم والاشتراك بتحددها المديرة.</p>` : `<div class="fg"><div class="f"><label for="f_name">الاسم (في الليستة)</label><input id="f_name" required value="${esc(s.name||'')}"></div><div class="f"><label for="f_serial">المسلسل</label><input id="f_serial" type="number" inputmode="numeric" value="${esc(s.serial||'')}"></div></div>`}
       <div class="f"><label for="f_full">الاسم بالكامل</label><input id="f_full" value="${esc(s.fullName||'')}" placeholder="رباعي"></div>
       <div class="fg"><div class="f"><label for="f_birth">تاريخ الميلاد</label><input id="f_birth" type="date" value="${esc(s.birth||'')}"></div>${lim?'':`<div class="f"><label for="f_sec">القسم</label><select id="f_sec"><option value="ar" ${s.section==='ar'?'selected':''}>عربي</option><option value="en" ${s.section==='en'?'selected':''}>لغات</option></select></div>`}</div>
@@ -849,17 +888,29 @@ function vAdminMsgs(){ if(!isMgr()) return vDenied(); const s=settings(); return
   <div class="card f"><label for="m_bd">تهنئة عيد الميلاد</label><textarea id="m_bd">${esc(s.tplBirthday)}</textarea></div>
   <div class="card f"><label for="m_rc">رسالة الإيصال</label><textarea id="m_rc">${esc(s.tplReceipt)}</textarea></div>
   <button class="btn block" type="submit">حفظ الرسائل</button></form>`; }
-function vAdminPins(){ if(!isMgr()) return vDenied(); return `${bar('الأرقام السرية','', 'admin')}
+function vAdminPins(){ if(!isMgr()) return vDenied(); if(S.cloud) return vAdminPinsCloud(); return `${bar('الأرقام السرية','', 'admin')}
   <form id="pinform" class="stack"><p class="muted small">كل موظفة بتدخل برقمها وبتشوف قسمها بس، و${esc(staffName('both'))} بتدخل العربي واللغات بنفس الاسم. بتسجل الحضور والدفعات والمصروفات وتكمّل بيانات الطلاب، وماتقدرش تغيّر الرسوم ولا تمسح طلاب ولا تدخل الإعدادات أو المرتبات.</p>
   ${[['manager','المديرة'],['ar','موظفة القسم العربي'],['en','موظفة قسم اللغات'],['both',staffName('both')+' · عربي ولغات']].map(([k,l])=>{ const unset=k==='both' && !settings().pins.both; return `<div class="card f"><label for="pin_${k}">${esc(l)} ${unset?'<span class="pill warn">لسه مالهاش رقم</span>':''}</label><input id="pin_${k}" type="password" inputmode="numeric" pattern="[0-9]{4,6}" maxlength="6" placeholder="${unset?'اكتبي رقم سري عشان تقدر تدخل':'سيبه فاضي لو مش عايز تغيّره'}" autocomplete="new-password"></div>`; }).join('')}
   <p class="hint">من 4 لـ 6 أرقام، وكل رقم لازم يكون مختلف. اللي هيتغير رقمها هتخرج وتدخل بالرقم الجديد.</p>
   <div class="card stack"><b>أسماء الموظفات</b><p class="hint">كل موظفة بتكتب اسمها أول مرة تدخل. تقدري تصححيه من هنا.</p>
   ${['ar','en','both'].map(k=>`<div class="f"><label for="nm_${k}">${secLabel(k)}</label><input id="nm_${k}" value="${esc(staffName(k))}" placeholder="لسه ماسجلتش اسمها"></div>`).join('')}</div>
   <button class="btn block" type="submit">حفظ الأرقام</button></form>`; }
+function vAdminPinsCloud(){ return `${bar('الأرقام السرية','', 'admin')}
+  <form id="pinform" class="stack"><p class="muted small">كل واحدة بتختار اسمها في شاشة الدخول وتكتب رقمها. الموظفات بيشوفوا أقسامهم بس، و${esc(staffName('both'))} بتشوف القسمين. محدش غير المديرة يدخل الإعدادات أو المرتبات.</p>
+  <div class="card stack"><b>المديرة</b><div class="fg"><div class="f"><label for="pin_cur">رقمك الحالي</label><input id="pin_cur" type="password" inputmode="numeric" maxlength="6" autocomplete="current-password"></div><div class="f"><label for="pin_manager">رقمك الجديد</label><input id="pin_manager" type="password" inputmode="numeric" pattern="[0-9]{4,6}" maxlength="6" autocomplete="new-password"></div></div><p class="hint">سيبيهم فاضيين لو مش عايزة تغيّري رقمك.</p></div>
+  ${[['ar','موظفة القسم العربي'],['en','موظفة قسم اللغات'],['both',staffName('both')+' · عربي ولغات']].map(([k,l])=>`<div class="card f"><label for="pin_${k}">${esc(l)}</label><input id="pin_${k}" type="password" inputmode="numeric" pattern="[0-9]{4,6}" maxlength="6" placeholder="رقم جديد، أو سيبيه فاضي" autocomplete="new-password"></div>`).join('')}
+  <p class="hint">من 4 لـ 6 أرقام، والأحسن 6. تغيير الأرقام محتاج نت. اللي هيتغير رقمها هتدخل بالرقم الجديد المرة الجاية.</p>
+  <div class="card stack"><b>أسماء الموظفات</b><p class="hint">كل موظفة بتكتب اسمها أول مرة تدخل. تقدري تصححيه من هنا.</p>
+  ${['ar','en','both'].map(k=>`<div class="f"><label for="nm_${k}">${secLabel(k)}</label><input id="nm_${k}" value="${esc(staffName(k))}" placeholder="لسه ماسجلتش اسمها"></div>`).join('')}</div>
+  <button class="btn block" type="submit">حفظ</button></form>`; }
 function vAdminBackup(){ if(!isMgr()) return vDenied(); return `${bar('نسخة احتياطية','', 'admin')}
   <div class="stack"><div class="card stack"><p>ملف Excel فيه الطلاب بحساباتهم، الدفعات، المصروفات، الحفلات، الحضور، والموظفين والمرتبات.</p>
   <div class="kpis"><div class="kpi"><span>الطلاب</span><b class="num">${S.students.size}</b></div><div class="kpi"><span>الدفعات</span><b class="num">${S.payments.length}</b></div><div class="kpi"><span>المصروفات</span><b class="num">${S.expenses.length}</b></div><div class="kpi"><span>الحفلات</span><b class="num">${S.parties.length}</b></div></div>
   <button class="btn block" data-act="export" id="expbtn">${I('dl')} تنزيل ملف Excel</button><p class="hint" id="exphint">ينفع تفتحه على الكمبيوتر أو الموبايل.</p></div>
+  ${S.cloud? `<div class="card stack"><h2 style="font-size:18px">نسخة بيانات كاملة</h2>
+    <p class="hint">البيانات بتتحفظ أوتوماتيك في السحابة وعلى كل موبايل. الملف ده نسخة زيادة للأمان، احفظيه كل أسبوع.</p>
+    <button class="btn ghost" data-act="exp-snap" data-scope="all">${I('dl')} تنزيل نسخة كاملة</button>
+    <label class="btn ghost" for="impfile">${I('dl')} استرجاع من ملف نسخة</label><input id="impfile" type="file" accept=".json,application/json,*/*" hidden></div></div>` : `
   <div class="card stack"><h2 style="font-size:18px">المزامنة مع تطبيق الموبايل (APK)</h2>
     <p class="hint">ابعتي لكل موظفة ملف بيانات قسمها على الواتس، وهي تستورده في التطبيق على موبايلها. وهي تبعتلك ملف تحديثاتها وانتي تستورديه هنا، فيتضاف كل اللي سجلته.</p>
     <div class="btns"><button class="btn ghost" data-act="exp-snap" data-scope="ar">${I('wa')} ملف لموظفة العربي</button><button class="btn ghost" data-act="exp-snap" data-scope="en">${I('wa')} ملف لموظفة اللغات</button></div>
@@ -868,7 +919,7 @@ function vAdminBackup(){ if(!isMgr()) return vDenied(); return `${bar('نسخة 
     ${S.local? `<button class="btn ghost" data-act="exp-upd">${I('wa')} تصدير تعديلاتي على الموبايل ده</button>`:''}
     <label class="btn" for="impfile">${I('dl')} استيراد ملف تحديثات</label><input id="impfile" type="file" accept=".json,application/json,*/*" hidden>
     <p class="hint">ملفات الموظفات مافيهاش مرتبات ولا بيانات الموظفين.</p>
-  </div></div>`; }
+  </div></div>`}`; }
 
 
 
@@ -877,7 +928,7 @@ const DEV = (()=>{ let d=store.get('orchida_dev'); if(!d){ d='d'+uid(); store.se
 function LocalDB(){
   const KEY='orchida_db_v1'; let data={};
   try{ data=JSON.parse(localStorage.getItem(KEY)||'{}')||{}; }catch(e){ data={}; }
-  const subs=new Set(); let saveT=null;
+  const subs=new Set(); let saveT=null; const api={onWrite:null}; const hook=p=>{ if(api.onWrite) try{ api.onWrite(p); }catch(e){} };
   const persist=()=>{ clearTimeout(saveT); saveT=setTimeout(()=>{ try{ localStorage.setItem(KEY, JSON.stringify(data)); }catch(e){ toast('مساحة التطبيق على الموبايل امتلأت'); } },120); };
   const notify=()=>{ persist(); subs.forEach(f=>{ try{ f(); }catch(e){} }); };
   const live=p=>!!(data[p] && !data[p]._del);
@@ -885,9 +936,9 @@ function LocalDB(){
   const snap=p=>({id:p.split('/').pop(), exists:live(p), data:()=> live(p)? data[p] : undefined, metadata:meta});
   const ref=p=>({ id:p.split('/').pop(), path:p,
     get:async()=>snap(p),
-    set:async(d,opt)=>{ data[p] = opt&&opt.raw ? {...d, _dev:opt.dev||'import'} : {...d, _u:Date.now(), _dev:DEV}; notify(); },
-    update:async(d)=>{ if(!live(p)) throw {code:'invalid_argument'}; data[p]={...data[p], ...d, _u:Date.now(), _dev:DEV}; notify(); },
-    delete:async()=>{ data[p]={_del:true, _u:Date.now(), _dev:DEV}; notify(); },
+    set:async(d,opt)=>{ data[p] = opt&&opt.raw ? {...d, _dev:opt.dev||'import'} : {...d, _u:Date.now(), _dev:DEV}; notify(); hook(p); },
+    update:async(d)=>{ if(!live(p)) throw {code:'invalid_argument'}; data[p]={...data[p], ...d, _u:Date.now(), _dev:DEV}; notify(); hook(p); },
+    delete:async()=>{ const pv=data[p]&&(data[p].private||data[p]._priv); data[p]={_del:true, _u:Date.now(), _dev:DEV, ...(pv?{_priv:true}:{})}; notify(); hook(p); },
     onSnapshot(next){ const f=()=>next(snap(p)); subs.add(f); setTimeout(f,0); return ()=>subs.delete(f); } });
   const query=(c, ord, lim)=>({
     orderBy:(f,dir)=>query(c,{f,dir:dir||'asc'},lim), limit:n=>query(c,ord,n), where:()=>query(c,ord,lim),
@@ -897,11 +948,74 @@ function LocalDB(){
     get:async function(){ return this._docs(); },
     onSnapshot(next){ const q=this; const f=()=>next(q._docs()); subs.add(f); setTimeout(f,0); return ()=>subs.delete(f); },
     doc:id=>ref(c+'/'+(id||uid())), add:async d=>{ const r=ref(c+'/'+uid()); await r.set(d); return r; } });
-  return { doc:ref, collection:c=>query(c), isLocal:true,
-    rawU:p=>Number(data[p]?._u)||0, rawTomb:(p,u)=>{ data[p]={_del:true, _u:u, _dev:'import'}; notify(); },
+  return Object.assign(api, { doc:ref, collection:c=>query(c), isLocal:true,
+    raw:p=>data[p], applyMany:list=>{ list.forEach(([p,d])=>{ data[p]=d; }); if(list.length) notify(); },
+    clear:()=>{ data={}; try{ localStorage.removeItem(KEY); }catch(e){} notify(); },
+    rawU:p=>Number(data[p]?._u)||0, rawTomb:(p,u)=>{ data[p]={_del:true, _u:u, _dev:'import'}; notify(); hook(p); },
     mine:()=>Object.entries(data).filter(([k,v])=>v && v._dev===DEV && k.split('/').length===2),
-    count:()=>Object.keys(data).length };
+    count:()=>Object.keys(data).length });
 }
+
+/* ---------- cloud sync (Firebase) ---------- */
+const FB_CFG={apiKey:"AIzaSyBPUHTQs7UxrChZWdyY-OmnZclt2_cYuVA",authDomain:"orchida-nursery.firebaseapp.com",projectId:"orchida-nursery",storageBucket:"orchida-nursery.firebasestorage.app",messagingSenderId:"675033413410",appId:"1:675033413410:web:34763fb1f8d6e242ff177b"};
+const ROLE_EMAIL = r => r+'@orchida-nursery.firebaseapp.com';
+const PIN_PW = p => 'orchida-'+p;
+const roleOfEmail = e => { const r=String(e||'').split('@')[0]; return ['manager','ar','en','both'].includes(r)? r : null; };
+const MGR_COLS=['staff','salaries','pexpenses','visits'];
+const BASE_COLS=['students','payments','charges','expenses','parties','attendance','meta','log'];
+const Cloud={ fs:null, auth:null, user:null, unsubs:[], pushing:false, synced:{}, firstDone:false, err:'', pt:null, pending:0 };
+const cloudSdk = () => !!(window.firebase && firebase.initializeApp && firebase.firestore && firebase.auth);
+const outbox = { get(){ return store.get('orchida_outbox')||{}; }, add(p){ const o=this.get(); o[p]=1; store.set('orchida_outbox',o); }, del(p){ const o=this.get(); delete o[p]; store.set('orchida_outbox',o); }, n(){ return Object.keys(this.get()).length; } };
+const remotePath = (p,d) => { const [c,id]=p.split('/'); return (c==='expenses' && d && (d.private||d._priv))? 'pexpenses/'+id : p; };
+const localPath = (c,id) => (c==='pexpenses'? 'expenses' : c)+'/'+id;
+function cloudInit(){
+  try{ if(!firebase.apps.length) firebase.initializeApp(FB_CFG); Cloud.auth=firebase.auth(); Cloud.fs=firebase.firestore(); try{ Cloud.fs.settings({ignoreUndefinedProperties:true, merge:true}); }catch(e){} return true; }catch(e){ console.warn(e); return false; }
+}
+function cloudQueue(p){ outbox.add(p); Cloud.pending=outbox.n(); clearTimeout(Cloud.pt); Cloud.pt=setTimeout(cloudPush, 400); }
+async function cloudPush(){
+  if(!Cloud.user || Cloud.pushing) return; Cloud.pushing=true; let stopped=false;
+  try{
+    for(const p of Object.keys(outbox.get())){
+      const d=S.db.raw(p); if(!d){ outbox.del(p); continue; }
+      const rp=remotePath(p,d); const c=rp.split('/')[0];
+      if(['staff','salaries','pexpenses','private'].includes(c) && !isMgr()){ outbox.del(p); continue; }
+      const {_su, ...rest}=d;
+      try{ await Cloud.fs.doc(rp).set({...rest, _su:firebase.firestore.FieldValue.serverTimestamp()}); if(S.db.raw(p)===d) outbox.del(p); }
+      catch(e){ if(e && e.code==='permission-denied'){ console.warn('denied', rp); outbox.del(p); } else { stopped=true; break; } }
+    }
+  } finally { Cloud.pushing=false; Cloud.pending=outbox.n(); lastHTML=''; render(); }
+  if(!stopped && outbox.n()) setTimeout(cloudPush, 300);
+}
+function cloudStopPull(){ Cloud.unsubs.forEach(u=>{ try{ u(); }catch(e){} }); Cloud.unsubs=[]; Cloud.synced={}; Cloud.firstDone=false; }
+function cloudPull(){
+  cloudStopPull();
+  const cols = isMgr()? BASE_COLS.concat(MGR_COLS) : BASE_COLS;
+  cols.forEach(c=>{
+    const st=store.get('orchida_sync')||{}; const since=Math.max(0,(st[c]||0)-120000);
+    const q=Cloud.fs.collection(c).where('_su','>', firebase.firestore.Timestamp.fromMillis(since));
+    const un=q.onSnapshot(snap=>{
+      const s2=store.get('orchida_sync')||{}; let mx=s2[c]||0; const ob=outbox.get(); const list=[];
+      snap.docChanges().forEach(ch=>{
+        if(ch.type==='removed') return; const d=ch.doc.data(); const su=d._su && d._su.toMillis ? d._su.toMillis() : 0; if(su>mx) mx=su;
+        const {_su:_x, ...rest}=d; const lp=localPath(c, ch.doc.id); const cur=S.db.raw(lp);
+        if(cur && ob[lp] && (Number(cur._u)||0) >= (Number(rest._u)||0)) return;
+        if(cur && cur._u===rest._u && !!cur._del===!!rest._del) return;
+        list.push([lp, rest]);
+      });
+      S.db.applyMany(list); s2[c]=mx; store.set('orchida_sync', s2);
+      Cloud.synced[c]=true; Cloud.err=''; if(!Cloud.firstDone && cols.every(x=>Cloud.synced[x])){ Cloud.firstDone=true; lastHTML=''; render(); }
+    }, err=>{ console.warn(c, err); Cloud.err=err && err.code || 'error'; Cloud.synced[c]=true; lastHTML=''; render(); });
+    Cloud.unsubs.push(un);
+  });
+}
+function cloudPill(){
+  if(!S.cloud) return '';
+  const off=!navigator.onLine; const n=Cloud.pending;
+  const t = off ? (n? `أوف لاين · <span class="num">${n}</span> تعديل هيتبعت لما النت يرجع` : 'أوف لاين · البيانات محفوظة على الجهاز') : n ? `بيبعت <span class="num">${n}</span> تعديل...` : !Cloud.firstDone ? 'بيحمّل البيانات من السحابة...' : Cloud.err ? 'في مشكلة في الاتصال بالسحابة' : 'متزامن مع السحابة';
+  return `<p class="small" style="text-align:center;margin:-4px 0 10px"><span class="pill ${off||Cloud.err?'warn':n||!Cloud.firstDone?'':'ok'}">${t}</span></p>`;
+}
+window.addEventListener('online', ()=>{ if(S.cloud){ cloudPush(); lastHTML=''; render(); } });
+window.addEventListener('offline', ()=>{ if(S.cloud){ lastHTML=''; render(); } });
 
 /* ---------- file sync (WhatsApp) ---------- */
 const COL_AR={students:'بيانات طلاب', payments:'دفعات', charges:'رسوم إضافية', expenses:'مصروفات', attendance:'أيام حضور', parties:'حفلات', log:'سجل تعديلات', meta:'إعدادات وأسماء', staff:'موظفين', salaries:'مرتبات'};
@@ -933,6 +1047,7 @@ function makeBundle(kind, scope){
 function b64(data){ return new Promise(res=>{ if(typeof data==='string'){ res(btoa(unescape(encodeURIComponent(data)))); return; } const blob = data instanceof Blob ? data : new Blob([data]); const r=new FileReader(); r.onload=()=>res(String(r.result).split(',')[1]||''); r.readAsDataURL(blob); }); }
 async function saveFile(filename, data){
   if(S.downloads){ try{ await S.downloads.save({filename, data}); return true; }catch(e){ if(e?.code!=='declined') toast('مقدرتش أحفظ الملف هنا'); return false; } }
+  if(S.cloud){ try{ const blob=data instanceof Blob? data : new Blob([data],{type: /\.json$/.test(filename)? 'application/json' : 'application/octet-stream'}); const u=URL.createObjectURL(blob); const a=document.createElement('a'); a.href=u; a.download=filename; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(u),4000); return true; }catch(e){} }
   toast('حفظ الملفات مش متاح هنا'); return false;
 }
 async function exportBundle(kind, scope){
@@ -992,7 +1107,7 @@ async function doImport(btn){
   pendingImport=null; closeSheet(); toast(fail? `اتطبق ${items.length-fail} واتعذر ${fail}` : `اتطبق ${items.length} تحديث`);
 }
 function syncCard(){
-  if(!S.local) return '';
+  if(!S.local || S.cloud) return '';
   const last=store.get('orchida_last_export'); const mineN=S.db.mine().filter(([,d])=>!last || (d._u||0) > Date.parse(last.at)).length;
   const empty=!S.students.size;
   return `<div class="card stack" style="margin-top:14px"><div class="sec-title"><h2>المزامنة مع ${isMgr()?'التطبيق الأونلاين':'المديرة'}</h2><span class="pill">أوف لاين</span></div>
@@ -1204,10 +1319,11 @@ async function exportXlsx(){
 
 /* ---------- photo ---------- */
 async function uploadPhoto(file){
-  if(!S.assets){ toast('رفع الصور مش متاح هنا'); return; }
+  if(!S.assets && !S.cloud){ toast('رفع الصور مش متاح هنا'); return; }
   $('#photohint').textContent='بيرفع الصورة...';
   try{
-    const bmp=await createImageBitmap(file); const sz=360; const cv=document.createElement('canvas'); const r=Math.max(sz/bmp.width, sz/bmp.height); cv.width=sz; cv.height=sz; const x=cv.getContext('2d'); x.drawImage(bmp,(sz-bmp.width*r)/2,(sz-bmp.height*r)/2,bmp.width*r,bmp.height*r);
+    const bmp=await createImageBitmap(file); const sz=S.cloud? 160 : 360; const cv=document.createElement('canvas'); const r=Math.max(sz/bmp.width, sz/bmp.height); cv.width=sz; cv.height=sz; const x=cv.getContext('2d'); x.drawImage(bmp,(sz-bmp.width*r)/2,(sz-bmp.height*r)/2,bmp.width*r,bmp.height*r);
+    if(S.cloud){ const du=cv.toDataURL('image/jpeg',.72); $('#photoId').value=du; $('#avprev').innerHTML=`<img src="${du}" alt="">`; $('#photohint').textContent='اتجهزت، دوس حفظ'; return; }
     const blob=await new Promise(res=>cv.toBlob(res,'image/jpeg',.85));
     const up=await S.assets.upload(blob,{type:'image/jpeg'});
     $('#photoId').value=up.id; $('#avprev').innerHTML=`<img src="${up.url}" alt="">`; $('#photohint').textContent='اترفعت، دوس حفظ';
@@ -1233,6 +1349,8 @@ document.addEventListener('click', async e=>{
   const a=e.target.closest('[data-act]'); if(!a) return; const act=a.dataset.act;
   try{
   if(act==='logout') logout();
+  else if(act==='loginrole'){ loginRole=a.dataset.r; store.set('orchida_last_role', loginRole); pinBuf=''; lastHTML=''; render(); }
+  else if(act==='pinok'){ pinPress('ok'); }
   else if(act==='pay') sheetPay(a.dataset.s);
   else if(act==='charge') sheetCharge(a.dataset.s);
   else if(act==='addexp') sheetExpense();
@@ -1360,6 +1478,40 @@ document.addEventListener('submit', async e=>{
       await write('expenses/sal-'+id,{category:'مرتبات', title:`مرتب ${st.name} · ${monthName(ym)}`, amount:net, date, section:st.section||'all', by:'manager', private:true, createdAt:nowIso()});
       logAct('sal', `صرفت مرتب ${st.name} ${net.toLocaleString('en-US')} ج.م`); closeSheet(); toast('اتصرف المرتب');
     }
+    else if(f.id==='setupform' && S.cloud){
+      const pins={}; for(const [k] of LOGIN_ROLES){ const p=v('su_'+k); if(!/^\d{4,6}$/.test(p)){ toast('كل رقم لازم يكون من 4 لـ 6 أرقام'); btn.disabled=false; return; } pins[k]=p; }
+      const msg=$('#setupmsg'); const app2=firebase.apps.find(a=>a.name==='pinadmin') || firebase.initializeApp(FB_CFG,'pinadmin'); const a2=app2.auth(); try{ await a2.setPersistence(firebase.auth.Auth.Persistence.NONE); }catch(e){}
+      const res=[];
+      for(const [k,l] of LOGIN_ROLES){ msg.textContent='بيجهز حساب '+l+'...';
+        try{ await a2.createUserWithEmailAndPassword(ROLE_EMAIL(k), PIN_PW(pins[k])); await a2.signOut(); res.push(l+': اتعمل'); }
+        catch(e){ res.push(l+': '+(e.code==='auth/email-already-in-use'?'موجود قبل كده':(e.code||'مشكلة'))); } }
+      try{ await Cloud.auth.signInWithEmailAndPassword(ROLE_EMAIL('manager'), PIN_PW(pins.manager)); await Cloud.fs.doc('private/pins').set({...pins, _su:firebase.firestore.FieldValue.serverTimestamp()}); const l=store.get('orchida_pinlens')||{}; l.manager=pins.manager.length; store.set('orchida_pinlens',l); store.set('orchida_last_role','manager'); }
+      catch(e){ res.push('حفظ الأرقام: '+(e.code||'مشكلة')); }
+      msg.textContent=res.join(' · '); btn.disabled=false; if(Cloud.user) setTimeout(()=>go('home'),1500);
+    }
+    else if(f.id==='pinform' && S.cloud){
+      let changed=false;
+      for(const k of ['ar','en','both']){ const nm=v('nm_'+k); if(nm && nm!==staffName(k)){ await write('meta/name-'+k,{name:nm, section:k, setAt:nowIso()}); logAct('edit', `غيّرت اسم ${ROLE[k]} لـ ${nm}`); changed=true; } }
+      const want={}; for(const k of ['manager','ar','en','both']){ const p=v('pin_'+k); if(!p) continue; if(!/^\d{4,6}$/.test(p)){ toast('الرقم السري لازم يكون من 4 لـ 6 أرقام'); btn.disabled=false; return; } want[k]=p; }
+      if(Object.keys(want).length){
+        if(!navigator.onLine){ toast('تغيير الأرقام السرية محتاج نت'); btn.disabled=false; return; }
+        btn.textContent='بيغيّر...'; let pins={};
+        try{ const ps=await Cloud.fs.doc('private/pins').get(); pins=ps.exists? ps.data() : {}; delete pins._su; }catch(e){ toast('مقدرتش أقرا الأرقام الحالية'); btn.disabled=false; btn.textContent='حفظ الأرقام'; return; }
+        const done=[], fail=[];
+        if(want.manager){ const cur=v('pin_cur'); if(!cur){ toast('اكتبي رقمك الحالي عشان تغيّري رقمك'); btn.disabled=false; btn.textContent='حفظ الأرقام'; return; }
+          try{ await Cloud.user.reauthenticateWithCredential(firebase.auth.EmailAuthProvider.credential(ROLE_EMAIL('manager'), PIN_PW(cur))); await Cloud.user.updatePassword(PIN_PW(want.manager)); pins.manager=want.manager; done.push('manager'); const l=store.get('orchida_pinlens')||{}; l.manager=want.manager.length; store.set('orchida_pinlens',l); }
+          catch(e){ fail.push('المديرة'+(String(e.code||'').includes('credential')||String(e.code||'').includes('password')?' (رقمك الحالي غلط)':'')); } }
+        const app2=firebase.apps.find(a=>a.name==='pinadmin') || firebase.initializeApp(FB_CFG,'pinadmin'); const a2=app2.auth(); try{ await a2.setPersistence(firebase.auth.Auth.Persistence.NONE); }catch(e){}
+        for(const k of ['ar','en','both']){ if(!want[k]) continue; const old=pins[k];
+          try{ if(!old) throw new Error('nopin'); await a2.signInWithEmailAndPassword(ROLE_EMAIL(k), PIN_PW(old)); await a2.currentUser.updatePassword(PIN_PW(want[k])); await a2.signOut(); pins[k]=want[k]; done.push(k); }
+          catch(e){ try{ await a2.signOut(); }catch(_){} fail.push(ROLE[k]); } }
+        try{ await Cloud.fs.doc('private/pins').set({...pins, _su:firebase.firestore.FieldValue.serverTimestamp()}); }catch(e){}
+        if(done.length){ logAct('edit', `غيّرت الرقم السري لـ ${done.map(k=>k==='manager'?'المديرة':ROLE[k]).join('، ')}`); changed=true; }
+        if(fail.length){ toast('ماتغيّرش: '+fail.join('، ')); btn.disabled=false; btn.textContent='حفظ الأرقام'; return; }
+      }
+      if(!changed){ toast('مفيش تغيير'); btn.disabled=false; return; }
+      toast('اتحفظ'); go('admin');
+    }
     else if(f.id==='pinform'){
       const pp=settings().pins; const cur={manager:pp.manager, ar:pp.ar, en:pp.en}; if(pp.both) cur.both=pp.both; const lens={manager:4, ar:4, en:4, ...(S.settings?.pinLenMap||{})}; delete lens.staff; let changed=false;
       for(const k of ['ar','en','both']){ const nm=v('nm_'+k); if(nm && nm!==staffName(k)){ await write('meta/name-'+k,{name:nm, section:k, setAt:nowIso()}); logAct('edit', `غيّرت اسم ${ROLE[k]} لـ ${nm}`); changed=true; } }
@@ -1388,9 +1540,9 @@ async function bulkFee(btn){
 let lastHTML='';
 function render(){
   if(sheetOpen()) { return; }
-  const views={ login:vLogin, name:vName, attend:()=>vAttend(param), home:vHome, list:()=>vList(param), st:()=>vStudent(param), expenses:vExpenses, events:vEvents, party:()=>vParty(param), admin:()=>{ const sub={students:vAdminStudents, fees:vAdminFees, payments:vAdminPayments, info:vAdminInfo, msgs:vAdminMsgs, pins:vAdminPins, backup:vAdminBackup, staff:vAdminStaff, log:vAdminLog, visits:vAdminVisits}[param]; return sub? sub() : vAdmin(); }, edit:()=>vEdit(param) };
+  const views={ setup:vSetup, login:vLogin, name:vName, attend:()=>vAttend(param), home:vHome, list:()=>vList(param), st:()=>vStudent(param), expenses:vExpenses, events:vEvents, party:()=>vParty(param), admin:()=>{ const sub={students:vAdminStudents, fees:vAdminFees, payments:vAdminPayments, info:vAdminInfo, msgs:vAdminMsgs, pins:vAdminPins, backup:vAdminBackup, staff:vAdminStaff, log:vAdminLog, visits:vAdminVisits}[param]; return sub? sub() : vAdmin(); }, edit:()=>vEdit(param) };
   if(route==='login' && S.role){ route='home'; }
-  if((S.role==='ar'||S.role==='en') && S.ready.names && !staffName(S.role)) route='name';
+  if((S.role==='ar'||S.role==='en') && S.ready.names && (!S.cloud || Cloud.firstDone) && !staffName(S.role)) route='name';
   if(route==='name' && document.getElementById('nameform')) return;
   // keep forms stable while typing: don't re-render a form view on data updates
   if(route==='edit' && document.getElementById('stform') && renderedRoute===route+param && renderedReady) return;
@@ -1411,6 +1563,22 @@ const sheetOpen=()=>!!$('#sheet');
 async function boot(){
   S.defaultPins={manager:'d5dac6623546f26ae24a368413821683ade4e8e78b656c4001de971ba318797f', ar:'f83fdbf4f88af5c7dfcc2be3564e4779c7e9e122373e0e760ed847ec2959d666', en:'a8e2b1c5255b8d325ae0f38ce31355439be18b874183d7e8d0b490900992dd33'};
   const sess=store.get('orchida_session'); if(sess?.role) S.role=sess.role;
+  const inClaude = !!(window.claude && window.claude.use) && !window.__noClaude;
+  if(!inClaude && cloudSdk() && cloudInit()){
+    S.cloud=true; S.local=true; S.db=LocalDB(); S.db.onWrite=cloudQueue; S.meId=DEV;
+    if(sess && !sess.cloud){ S.role=null; store.del('orchida_session'); }
+    if(window.AndroidBridge){ S.downloads={ save: async ({filename, data})=>{ window.AndroidBridge.shareFile(filename, await b64(data)); return {status:'saved'}; } }; }
+    parse(); subscribe();
+    Cloud.auth.onAuthStateChanged(u=>{
+      Cloud.user=u;
+      if(u){ const r=roleOfEmail(u.email); if(!r){ Cloud.auth.signOut(); return; }
+        if(S.role!==r){ S.role=r; store.set('orchida_session',{role:r, cloud:1}); }
+        cloudPull(); cloudPush(); trackVisit('open', r); if(route==='login') go('home');
+      } else { cloudStopPull(); if(S.role){ S.role=null; store.del('orchida_session'); go('login'); } }
+      lastHTML=''; render();
+    });
+    lastHTML=''; render(); return;
+  }
   parse(); render();
   try{
     const [db,user,assets,downloads] = await Promise.all([claude.use('db'), claude.use('user'), claude.use('assets'), claude.use('downloads')]);
@@ -1428,7 +1596,8 @@ const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const sp=$('#splash');
 if(!reduce){ [[18,30,1.15],[78,22,1.3],[86,62,1.45],[12,66,1.6],[50,8,1.25],[64,84,1.7]].forEach(([l,t,d])=>{ const s=document.createElement('i'); s.className='spark'; s.style.left=l+'%'; s.style.top=t+'%'; s.style.animationDelay=d+'s'; sp.querySelector('.sp-stage').appendChild(s); }); }
 setTimeout(()=>{ sp.classList.add('out'); setTimeout(()=>sp.remove(),500); }, reduce? 600 : 2700);
-if(typeof window.claude==='undefined' || !window.claude.use){ window.claude={use:async()=>null}; }
+if(typeof window.claude==='undefined' || !window.claude.use){ window.claude={use:async()=>null}; window.__noClaude=true; }
+window.OrchidaDebug={S, Cloud};
 boot();
 })();
 </script>

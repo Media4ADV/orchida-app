@@ -1,0 +1,51 @@
+rules_version = '2';
+// Orchida nursery — Firestore security rules.
+// Accounts are created once from the app's #setup page; sign-up is then disabled in Firebase Auth.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function email() { return request.auth != null ? request.auth.token.email : ''; }
+    function isMgr() { return email() == 'manager@orchida-nursery.firebaseapp.com'; }
+    function staffRole() {
+      return email() == 'ar@orchida-nursery.firebaseapp.com' ? 'ar'
+           : email() == 'en@orchida-nursery.firebaseapp.com' ? 'en'
+           : email() == 'both@orchida-nursery.firebaseapp.com' ? 'both' : '';
+    }
+    function isStaff() { return staffRole() != ''; }
+    function isUser() { return isMgr() || isStaff(); }
+    // Every write must carry the server time, so other devices can pull only what changed.
+    function stamped() { return request.resource.data._su == request.time; }
+    function notDeleting() { return request.resource.data.get('_del', false) != true; }
+
+    // Shared day-to-day data: everyone signed in can read and write (no hard deletes).
+    match /{col}/{id} {
+      allow read: if isUser() && col in ['payments', 'charges', 'expenses', 'parties', 'attendance', 'log', 'meta', 'students'];
+      allow create, update: if isUser() && stamped() && col in ['payments', 'charges', 'expenses', 'parties', 'attendance', 'log'];
+    }
+
+    // Students: the manager manages everything; staff may only complete contact details.
+    match /students/{id} {
+      allow create: if isMgr() && stamped();
+      allow update: if stamped() && (isMgr() || (isStaff() && notDeleting() &&
+        request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['fullName', 'birth', 'address', 'phones', 'notes', 'photo',
+                    'updatedBy', 'updatedByName', 'updatedAt', '_u', '_dev', '_su'])));
+    }
+
+    // Settings: manager only. Staff names: the manager or that staff member.
+    match /meta/{id} {
+      allow create, update: if stamped() && (isMgr() || (isStaff() && id == 'name-' + staffRole()));
+    }
+
+    // Visits: each device records its own sign-ins; only the manager can read them.
+    match /visits/{id} {
+      allow read: if isMgr();
+      allow create, update: if isUser() && stamped();
+    }
+
+    // Manager only: staff payroll, salary expenses and the PIN list.
+    match /staff/{id} { allow read: if isMgr(); allow create, update: if isMgr() && stamped(); }
+    match /salaries/{id} { allow read: if isMgr(); allow create, update: if isMgr() && stamped(); }
+    match /pexpenses/{id} { allow read: if isMgr(); allow create, update: if isMgr() && stamped(); }
+    match /private/{id} { allow read: if isMgr(); allow create, update: if isMgr() && stamped(); }
+  }
+}

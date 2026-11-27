@@ -7,3 +7,5 @@ local.properties
 *.jks
 *.keystore
 app/src/main/assets/www/
+web/vendor/
+site/
