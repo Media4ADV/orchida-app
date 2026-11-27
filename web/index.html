@@ -1538,7 +1538,7 @@ async function bulkFee(btn){
 
 /* ---------- render ---------- */
 let lastHTML='';
-function render(){
+function render(){ if(S.moved) return;
   if(sheetOpen()) { return; }
   const views={ setup:vSetup, login:vLogin, name:vName, attend:()=>vAttend(param), home:vHome, list:()=>vList(param), st:()=>vStudent(param), expenses:vExpenses, events:vEvents, party:()=>vParty(param), admin:()=>{ const sub={students:vAdminStudents, fees:vAdminFees, payments:vAdminPayments, info:vAdminInfo, msgs:vAdminMsgs, pins:vAdminPins, backup:vAdminBackup, staff:vAdminStaff, log:vAdminLog, visits:vAdminVisits}[param]; return sub? sub() : vAdmin(); }, edit:()=>vEdit(param) };
   if(route==='login' && S.role){ route='home'; }
@@ -1564,6 +1564,7 @@ async function boot(){
   S.defaultPins={manager:'d5dac6623546f26ae24a368413821683ade4e8e78b656c4001de971ba318797f', ar:'f83fdbf4f88af5c7dfcc2be3564e4779c7e9e122373e0e760ed847ec2959d666', en:'a8e2b1c5255b8d325ae0f38ce31355439be18b874183d7e8d0b490900992dd33'};
   const sess=store.get('orchida_session'); if(sess?.role) S.role=sess.role;
   const inClaude = !!(window.claude && window.claude.use) && !window.__noClaude;
+  if(inClaude){ S.moved=true; const app=document.getElementById('app'); if(app){ app.innerHTML=`<section class="pin-wrap" style="text-align:center"><img src="logo.webp" alt="حضانة الأوركيدا"><h2 style="font-size:22px">التطبيق اتنقل لرابط جديد</h2><p class="muted">كل البيانات اتنقلت، والتسجيل بقى على الرابط الجديد بس.</p><a class="btn block" style="max-width:320px" href="https://media4adv.github.io/orchida-app/" target="_blank" rel="noopener">افتحي التطبيق الجديد</a><p class="small num" style="direction:ltr;user-select:all;margin-top:12px">https://media4adv.github.io/orchida-app/</p></section>`; } return; }
   if(!inClaude && cloudSdk() && cloudInit()){
     S.cloud=true; S.local=true; S.db=LocalDB(); S.db.onWrite=cloudQueue; S.meId=DEV;
     if(sess && !sess.cloud){ S.role=null; store.del('orchida_session'); }
